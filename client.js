@@ -508,6 +508,37 @@ window.__ModuleLoader__.load({
           try { style.remove() } catch (e) {}
         }, 700)
         // 门的样式被移除了，常驻入口要自己带一份。
+        watchRelock()
+      }
+
+      // 锁屏重上锁：宿主要在 Win+L 之后作废这条会话（lib/index.js 的 screenLocked）。
+      // 这里只做一件事——问"我还算数吗"，不算数就清掉本标签页的"已进门"记号再刷新；
+      // 刷新出来的就是那道门。
+      //
+      // 为什么刷新而不是原地重建：门是整页构建的（样式、模板、动画、状态机），
+      // 原地重建要把这一整套再复刻一遍；刷新是把同一份代码重跑一遍，分支少得多。
+      function watchRelock() {
+        var checking = false
+        function check() {
+          if (checking) return
+          checking = true
+          fetch('/boot-auth/status', { credentials: 'same-origin' })
+            .then(function (r) { return r.json() })
+            .then(function (data) {
+              if (data && data.configured && data.authed === false) {
+                try { sessionStorage.removeItem(DONE_KEY) } catch (e) { /* private mode */ }
+                location.reload()
+                return
+              }
+              checking = false
+            })
+            .catch(function () { checking = false })
+        }
+        setInterval(check, 3000)
+        // 解锁回来、窗口回到前面时立刻问一次，别让人盯着没锁的界面等满 3 秒。
+        document.addEventListener('visibilitychange', function () {
+          if (!document.hidden) check()
+        })
       }
 
       // No auto-dismiss: a gate that removes itself after 90 seconds is just
