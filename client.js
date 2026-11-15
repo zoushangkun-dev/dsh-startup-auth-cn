@@ -26,6 +26,7 @@ window.__ModuleLoader__.load({
     var exports = module.exports
 
     var DONE_KEY = 'dsh-boot-handmade:done'
+    var RELOCK_KEY = 'dsh-boot-handmade:relock-epoch'
     var ROOT_ID = 'boot-hm-root'
     var BH_THEME_KEY = 'bh-theme'
 
@@ -511,30 +512,54 @@ window.__ModuleLoader__.load({
         watchRelock()
       }
 
-      // 锁屏重上锁：宿主要在 Win+L 之后作废这条会话（lib/index.js 的 screenLocked）。
-      // 这里只做一件事——问"我还算数吗"，不算数就清掉本标签页的"已进门"记号再刷新；
+      // 锁屏重上锁：宿主每锁一次屏就把 lockEpoch +1（lib/index.js 的 screenLocked）。
+      // 这里只做一件事——看纪元有没有变大，变大就清掉"已进门"记号再刷新，
       // 刷新出来的就是那道门。
       //
-      // 为什么刷新而不是原地重建：门是整页构建的（样式、模板、动画、状态机），
-      // 原地重建要把这一整套再复刻一遍；刷新是把同一份代码重跑一遍，分支少得多。
+      // 2026-11-15 第一版拿 `authed === false` 当触发条件，结果门刚开就刷新、
+      // 刷新再开门、再刷新，无限重载 —— authed 是瞬变信号，不能当结论。
+      // 现在只看两件事：
+      //   1. 宿主报告了锁屏探测器（lockWatch 非 null）：没有可信锁事件就不轮询
+      //   2. lockEpoch 比开门时记录的更大：单调量，没锁过就不动
+      // 再加一道护栏：同一个纪元最多触发一次刷新，避免任何情况下自激。
       function watchRelock() {
+        var armed = false
+        var seenEpoch = -1
         var checking = false
+        var timer = null
+
+        function stop() {
+          if (timer) { clearInterval(timer); timer = null }
+        }
+
         function check() {
           if (checking) return
           checking = true
           fetch('/boot-auth/status', { credentials: 'same-origin' })
             .then(function (r) { return r.json() })
             .then(function (data) {
-              if (data && data.configured && data.authed === false) {
-                try { sessionStorage.removeItem(DONE_KEY) } catch (e) { /* private mode */ }
-                location.reload()
+              checking = false
+              if (!data || typeof data.lockEpoch !== 'number') return
+              if (!armed) {
+                armed = true
+                seenEpoch = data.lockEpoch
+                if (!data.lockWatch) stop()
                 return
               }
-              checking = false
+              if (data.lockEpoch <= seenEpoch) return
+              var done = ''
+              try { done = sessionStorage.getItem(RELOCK_KEY) || '' } catch (e) { /* private mode */ }
+              if (done === String(data.lockEpoch)) return
+              try { sessionStorage.setItem(RELOCK_KEY, String(data.lockEpoch)) } catch (e) { /* ignore */ }
+              try { sessionStorage.removeItem(DONE_KEY) } catch (e) { /* ignore */ }
+              stop()
+              location.reload()
             })
             .catch(function () { checking = false })
         }
-        setInterval(check, 3000)
+
+        timer = setInterval(check, 3000)
+        check()
         // 解锁回来、窗口回到前面时立刻问一次，别让人盯着没锁的界面等满 3 秒。
         document.addEventListener('visibilitychange', function () {
           if (!document.hidden) check()
