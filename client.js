@@ -692,6 +692,8 @@ window.__ModuleLoader__.load({
               if (direct) {
                 direct.addEventListener('click', function () {
                   sound.click()
+                  // 只留痕，不等结果：这个路口必须永远可用，宿主不响应也得能进。
+                  try { fetch('/boot-auth/direct', { method: 'POST', credentials: 'same-origin' }) } catch (e) { /* ignore */ }
                   done('direct')
                 })
               }
@@ -1193,6 +1195,122 @@ window.__ModuleLoader__.load({
 
     exports.name = 'bootHandmade'
     exports.inject = []
+    // ---- 未启用时的引导页 ---------------------------------------------------
+    //
+    // 它**不是门**：不播六幕动画、不拦人、不要密码。只回答一个问题——
+    // "这台机器上还没有锁，你要不要现在设一个"。
+    //
+    // 为什么每次启动都出现（用户 2026-11-20 定的 A 方案）：只出现一次的话，
+    // 过几周想设置就再也找不到入口了。代价是没设锁的人每次多点一下。
+    var GUIDE_ID = 'boot-hm-guide'
+
+    function mountGuide(status) {
+      if (document.getElementById(GUIDE_ID)) return
+      var signedIn = Boolean(status && status.account && status.account.signedIn)
+      var accountId = signedIn ? String(status.account.id || '') : ''
+      var title = signedIn ? '给这个账号设一道门锁' : '给这台电脑设一道门锁'
+
+      var root = document.createElement('div')
+      root.id = GUIDE_ID
+      root.innerHTML = [
+        '<div class="bhg-card">',
+        '<div class="bhg-kicker">DSH BOOT GATE</div>',
+        '<h2>' + title + '</h2>',
+        '<p>DeepSeek Harness 不会自动退出登录，人离开时窗口是敞开的。设一道锁，回来输一次 PIN 或按一下指纹就能继续。</p>',
+        '<p class="bhg-meta">' + (signedIn ? ('当前账号 <b>' + accountId + '</b>') : '当前未登录 DSH 账号') + '</p>',
+        '<label class="bhg-label" for="bhg-pin">PIN（4-32 位数字，和 Windows 密码无关）</label>',
+        '<input id="bhg-pin" class="bhg-input" type="password" inputmode="numeric" autocomplete="new-password" maxlength="32">',
+        '<label class="bhg-label" for="bhg-pin2">再输一次</label>',
+        '<input id="bhg-pin2" class="bhg-input" type="password" inputmode="numeric" autocomplete="new-password" maxlength="32">',
+        '<div class="bhg-row">',
+        '<button id="bhg-set" class="bhg-btn bhg-primary" type="button">' + (signedIn ? '给这个账号设锁' : '只锁这台电脑') + '</button>',
+        '<button id="bhg-local" class="bhg-btn" type="button"' + (signedIn ? '' : ' style="display:none"') + '>只锁这台电脑</button>',
+        '</div>',
+        '<div id="bhg-msg" class="bhg-msg"></div>',
+        '<button id="bhg-skip" class="bhg-skip" type="button">直接进入</button>',
+        '</div>',
+      ].join('')
+
+      var style = document.createElement('style')
+      style.id = 'boot-hm-guide-style'
+      style.textContent = [
+        '#boot-hm-guide{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;',
+        "background:rgba(8,8,10,.9);font-family:'Microsoft YaHei','PingFang SC',system-ui,sans-serif}",
+        '#boot-hm-guide .bhg-card{width:460px;max-width:calc(100vw - 32px);padding:28px 30px;border-radius:16px;',
+        'background:#14141a;color:#f3eee4;border:1px solid #2c2c38;box-shadow:0 24px 70px rgba(0,0,0,.5)}',
+        '#boot-hm-guide .bhg-kicker{font-size:10px;letter-spacing:.24em;color:#8d887e}',
+        '#boot-hm-guide h2{margin:10px 0 12px;font-size:19px;font-weight:600}',
+        '#boot-hm-guide p{margin:0 0 10px;font-size:13px;line-height:1.8;color:#b8b2a6}',
+        '#boot-hm-guide .bhg-meta{color:#8d887e;font-size:12px}',
+        '#boot-hm-guide .bhg-label{display:block;margin:14px 0 6px;font-size:12px;color:#b8b2a6}',
+        '#boot-hm-guide .bhg-input{width:100%;padding:11px 12px;border-radius:9px;border:1px solid #3a3a46;',
+        'background:#0f0f14;color:#f3eee4;font-size:15px;letter-spacing:.2em;outline:none}',
+        '#boot-hm-guide .bhg-input:focus{border-color:#ff5a1f}',
+        '#boot-hm-guide .bhg-row{display:flex;gap:10px;margin-top:18px}',
+        '#boot-hm-guide .bhg-btn{flex:1;padding:11px 12px;border-radius:9px;border:1px solid #3a3a46;',
+        'background:transparent;color:#f3eee4;font-size:13px;cursor:pointer;font-family:inherit}',
+        '#boot-hm-guide .bhg-primary{background:#ff5a1f;border-color:#ff5a1f;color:#14141a;font-weight:600}',
+        '#boot-hm-guide .bhg-msg{min-height:18px;margin-top:12px;font-size:12px;color:#8d887e}',
+        '#boot-hm-guide .bhg-msg.err{color:#ff2d55}',
+        '#boot-hm-guide .bhg-skip{display:block;margin:18px auto 0;background:none;border:0;color:#6c675e;',
+        'font-size:12px;text-decoration:underline;cursor:pointer;font-family:inherit}',
+      ].join('')
+
+      document.head.appendChild(style)
+      document.documentElement.appendChild(root)
+
+      function pick(id) { return root.querySelector('#' + id) }
+      function say(text, bad) {
+        var box = pick('bhg-msg')
+        box.textContent = text
+        box.className = 'bhg-msg' + (bad ? ' err' : '')
+      }
+      function submit(scope) {
+        var pin = String(pick('bhg-pin').value || '').trim()
+        var again = String(pick('bhg-pin2').value || '').trim()
+        if (!/^\d{4,32}$/.test(pin)) return say('PIN 需要 4-32 位数字', true)
+        if (pin !== again) return say('两次输入不一致', true)
+        pick('bhg-set').disabled = true
+        pick('bhg-local').disabled = true
+        say('正在保存…')
+        fetch('/boot-auth/enroll', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ pin: pin, scope: scope }),
+        }).then(function (r) {
+          return r.json().catch(function () { return {} }).then(function (d) { return { ok: r.ok, d: d } })
+        }).then(function (res) {
+          if (!res.ok) {
+            pick('bhg-set').disabled = false
+            pick('bhg-local').disabled = false
+            return say((res.d && res.d.detail) || '保存失败', true)
+          }
+          say('已设好，正在重载…')
+          // 重载之后 armed 变为 true，出来的就是那道门（第一次会走设 PIN 流程）。
+          try { sessionStorage.removeItem(DONE_KEY) } catch (e) { /* private mode */ }
+          location.reload()
+        }).catch(function () {
+          pick('bhg-set').disabled = false
+          pick('bhg-local').disabled = false
+          say('宿主没有响应', true)
+        })
+      }
+
+      var submitScope = signedIn ? 'account' : 'local'
+      pick('bhg-set').addEventListener('click', function () { submit(submitScope) })
+      pick('bhg-local').addEventListener('click', function () { submit('local') })
+      pick('bhg-pin2').addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') submit(submitScope)
+      })
+
+      // 这个路口必须永远能用：哪怕上面全坏了，也得能进来。
+      pick('bhg-skip').addEventListener('click', function () {
+        try { fetch('/boot-auth/direct', { method: 'POST', credentials: 'same-origin' }) } catch (e) { /* ignore */ }
+        try { root.remove() } catch (e) { /* ignore */ }
+        try { style.remove() } catch (e) { /* ignore */ }
+      })
+    }
+
     exports.apply = function () {
       if (typeof document === 'undefined') return
       // Ctrl+Alt+B replays the cold start without restarting the app. Replaying
@@ -1209,10 +1327,25 @@ window.__ModuleLoader__.load({
       try {
         if (sessionStorage.getItem(DONE_KEY) === '1') return
       } catch (e) { /* private mode: play it anyway */ }
+
+      // 锁跟账号走（见 lib/index.js 的 ensureActiveCred）：
+      //   armed === true  → 装门（六幕动画 + PIN / Hello / 验证器）
+      //   armed === false → 装引导页：告诉用户这台机器上还没有锁，请他设一个
+      //   armed 字段缺席（旧宿主）或请求失败 → 按老行为装门，别把门弄没
+      function mountIfArmed() {
+        fetch('/boot-auth/status', { credentials: 'same-origin' })
+          .then(function (r) { return r.json() })
+          .then(function (data) {
+            if (data && data.armed === false) { mountGuide(data); return }
+            mount()
+          })
+          .catch(function () { mount() })
+      }
+
       if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', function () { try { mount() } catch (e) { console.error(e) } }, { once: true })
+        document.addEventListener('DOMContentLoaded', function () { try { mountIfArmed() } catch (e) { console.error(e) } }, { once: true })
       } else {
-        mount()
+        mountIfArmed()
       }
     }
 
