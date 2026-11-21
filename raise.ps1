@@ -1,4 +1,4 @@
-# Keep the Windows Hello consent prompt visible for as long as it is alive.
+﻿# Keep the Windows Hello consent prompt visible for as long as it is alive.
 #
 # The prompt is hosted out-of-process by CredentialUIBroker.exe in a window of
 # class "Credential Dialog Xaml Host", and it is neither topmost nor foreground --
@@ -9,6 +9,17 @@
 # window to go topmost (the app itself, a notification, anything) buried it.
 # v2 stays alive and re-asserts topmost every tick until the dialog closes.
 #
+# v3 adds ACTIVATION. Being visible is not enough: the dialog comes up with
+# keyboard focus on "Cancel", and the fingerprint sensor only starts a capture
+# session once the dialog is really active. On a machine without a touchscreen
+# that means "click the box first or the sensor never samples" -- the symptom the
+# owner hit on 2026-11-20. So after raising we move focus off the Cancel button:
+#   step 1  one synthetic TAB (no pointer movement, cheapest)
+#   step 2  if it still is not sampling, one click in the dialog's safe area
+#           (upper middle, away from the buttons), pointer restored afterwards
+# Input is only synthesised while the dialog is the foreground window; sending a
+# stray keystroke to somebody else's window would be worse than the original bug.
+#
 # Focus policy: topmost is re-asserted constantly (that is what prevents being
 # covered), but SetForegroundWindow is only called once, at the first raise --
 # stealing keyboard focus every 300ms would fight the person using the prompt.
@@ -16,6 +27,7 @@
 # Output lines (the host parses them):
 #   RAISED=<hwnd hex> at=<unix ms>              first successful raise
 #   RAISED=<hwnd hex> at=<unix ms> kept=<n>     periodic proof it is still up front
+#   ACTIVATE=tab|click|skipped-not-foreground at=<unix ms>
 #   GONE at=<unix ms>                           the dialog closed
 #   HELD at=<unix ms> kept=<n>                  deadline reached, dialog still open
 #   RAISED=none                                 never found a dialog
@@ -27,7 +39,9 @@
 param(
     [int]$Seconds = 25,
     [int]$IntervalMs = 300,
-    [int]$ReportEveryMs = 2000
+    [int]$ReportEveryMs = 2000,
+    [ValidateSet('auto', 'tab', 'click', 'none')]
+    [string]$Activate = 'auto'
 )
 
 $ErrorActionPreference = 'Continue'
@@ -54,6 +68,18 @@ public static class WinRaise {
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
     [DllImport("user32.dll")] static extern bool MoveWindow(IntPtr hWnd, int x, int y, int w, int h, bool repaint);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+
+    // ---- 激活相关（v3）----
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+
+    const uint KEYEVENTF_KEYUP = 0x0002;
+    const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    const uint MOUSEEVENTF_LEFTUP = 0x0004;
 
     const uint SWP_NOMOVE = 0x0002;
     const uint SWP_NOSIZE = 0x0001;
@@ -92,6 +118,43 @@ public static class WinRaise {
     public static void KeepTopmost(IntPtr hWnd) {
         if (hWnd == IntPtr.Zero) return;
         SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    }
+
+    public static bool IsForeground(IntPtr hWnd) {
+        return hWnd != IntPtr.Zero && GetForegroundWindow() == hWnd;
+    }
+
+    // One Tab keystroke: moves focus off the default "Cancel" button so the
+    // dialog becomes active and the sensor starts a capture session. No pointer
+    // movement, so it cannot click anything by accident.
+    public static void TapTab() {
+        keybd_event(0x09, 0x0F, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(40);
+        keybd_event(0x09, 0x0F, KEYEVENTF_KEYUP, UIntPtr.Zero);
+    }
+
+    // Last resort: a single click in the dialog's upper-middle area, away from
+    // the buttons, with the pointer put back where the person left it.
+    public static bool ClickSafeArea(IntPtr hWnd) {
+        RECT r;
+        if (!GetWindowRect(hWnd, out r)) return false;
+        int w = r.Right - r.Left, h = r.Bottom - r.Top;
+        if (w <= 0 || h <= 0) return false;
+        int x = r.Left + (w / 2);
+        int y = r.Top + (int)(h * 0.35);
+
+        POINT before;
+        bool haveBefore = GetCursorPos(out before);
+        if (!SetCursorPos(x, y)) return false;
+        System.Threading.Thread.Sleep(30);
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(30);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+        if (haveBefore) {
+            System.Threading.Thread.Sleep(30);
+            SetCursorPos(before.X, before.Y);
+        }
+        return true;
     }
 
     public static bool Raise(IntPtr hWnd) {
@@ -159,6 +222,13 @@ $kept = 0
 $elapsedMs = 0
 $lastReport = 0
 
+# ---- 激活（v3）----
+# 光标默认停在「取消」上，传感器要等对话框真正激活才开始采样。
+# 没有触摸屏的机器上，这就是"必须先点一下"的那个坑。
+$activateStep = if ($Activate -eq 'none') { 'done' } else { 'tab' }
+$lastActivateAt = 0
+$foregroundSkipped = $false
+
 while ((Get-Date) -lt $deadline) {
     if (-not [WinRaise]::IsAlive($hwnd)) {
         Write-Output ("GONE at=" + (Now-Ms))
@@ -167,6 +237,30 @@ while ((Get-Date) -lt $deadline) {
     [void][WinRaise]::KeepTopmost($hwnd)
     $kept++
     $elapsedMs += $IntervalMs
+
+    # 只在前台时合成输入：万一焦点不在这框上，按出去的 Tab 会落到别人窗口里。
+    if ($activateStep -ne 'done' -and $elapsedMs -ge 400 -and ($elapsedMs - $lastActivateAt) -ge 1200) {
+        if ([WinRaise]::IsForeground($hwnd)) {
+            $lastActivateAt = $elapsedMs
+            $foregroundSkipped = $false
+            if ($activateStep -eq 'tab') {
+                [WinRaise]::TapTab()
+                Write-Output ("ACTIVATE=tab at=" + (Now-Ms))
+                $activateStep = if ($Activate -eq 'tab') { 'done' } else { 'click' }
+            } elseif ($activateStep -eq 'click') {
+                [void][WinRaise]::ClickSafeArea($hwnd)
+                Write-Output ("ACTIVATE=click at=" + (Now-Ms))
+                $activateStep = 'done'
+            }
+        } else {
+            if (-not $foregroundSkipped) {
+                $foregroundSkipped = $true
+                Write-Output ("ACTIVATE=skipped-not-foreground at=" + (Now-Ms))
+            }
+            [void][WinRaise]::Raise($hwnd)
+        }
+    }
+
     if ($elapsedMs - $lastReport -ge $ReportEveryMs) {
         $lastReport = $elapsedMs
         Write-Output ("RAISED=" + $hex + " at=" + (Now-Ms) + " kept=" + $kept)

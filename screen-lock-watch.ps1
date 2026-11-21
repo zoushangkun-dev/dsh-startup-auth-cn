@@ -1,4 +1,4 @@
-# Fallback screen-lock watcher for dsh-boot-handmade.
+﻿# Fallback screen-lock watcher for dsh-boot-handmade.
 #
 # OPTIONAL: only started when BOOT_HANDMADE_LOCKWATCH=1. The primary path is
 # Electron's powerMonitor; this exists for hosts where that module is not
