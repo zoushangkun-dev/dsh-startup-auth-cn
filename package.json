@@ -4,14 +4,43 @@
     "description":  "Hand-built cold-start gate for DeepSeek Harness: six-act boot animation, PIN + Windows Hello + authenticator-code unlock, local-only and dependency-free",
     "type":  "module",
     "main":  "lib/index.js",
+    "icon":  "assets/icon-512.png",
     "exports":  {
                     ".":  "./lib/index.js",
-                    "./client":  "./client.js"
+                    "./client":  "./client.js",
+                    "./locale/*.json":  "./locale/*.json"
                 },
     "files":  [
                   "lib",
                   "client.js",
-                  "cordis.patch.yml"
+                  "cordis.patch.yml",
+                  "raise.ps1",
+                  "hello.ps1",
+                  "screen-lock-watch.ps1",
+                  "launcher",
+                  "assets",
+                  "locale",
+                  "docs",
+                  "README.md",
+                  "SECURITY.md",
+                  "排障.md",
+                  "维护须知.md",
+                  "通用执行体系.md",
+                  "安装.cmd",
+                  "卸载.cmd",
+                  "回滚.cmd",
+                  "急救绕过.cmd",
+                  "恢复锁定.cmd",
+                  "设置.cmd",
+                  "安装桌面快捷方式.cmd",
+                  "安装桌面快捷方式.ps1",
+                  "安装启动器.cmd",
+                  "卸载启动器.cmd",
+                  "安装更新并重启.cmd",
+                  "修复更新权限.cmd",
+                  "修复更新权限.ps1",
+                  "screenshots.json",
+                  "preview.html"
               ],
     "dsh":  {
                 "bundle":  {

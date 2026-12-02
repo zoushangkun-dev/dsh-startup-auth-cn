@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Startup gate",
+    "description": "A cold-start animation in front of an unlock gate: PIN, Windows Hello, or an authenticator code. Local-only, no network, one lock per account.",
+    "detail": "docs/DETAIL.md"
+  }
+}

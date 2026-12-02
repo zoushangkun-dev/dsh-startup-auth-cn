@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "开机门",
+    "description": "冷启动动画加一道解锁门：PIN、Windows Hello 或验证器动态码，纯本地、不联网。每把锁跟着账号走，换人先换账号。",
+    "detail": "docs/DETAIL.md"
+  }
+}
